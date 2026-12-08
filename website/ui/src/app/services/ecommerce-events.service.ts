@@ -36,6 +36,7 @@ import {
   AddShippingInfo,
   AddPaymentInfo,
 } from '../models/ecommerce-events';
+import { Consent, ConsentUpdate } from '../models/consent';
 import { Basket, Product, ProductVariant, Products } from '../models/products';
 import { ProductsService } from './products.service';
 
@@ -698,6 +699,29 @@ export class EcommerceEventsService {
     };
     this.pushToDataLayer(event);
     this.events.unshift(this.formatEcommerceEventAsString(event as unknown as EcommerceEvent));
+  }
+
+  /**
+   * Record Consent Mode state in the on-screen event stream and optionally push
+   * a named consent_update event to dataLayer for GTM Tag Assistant visibility.
+   * @param consentAction Whether this is the initial default or an update.
+   * @param consent The current Consent Mode v2 state.
+   * @param pushToLayer Whether to also push a consent_update event to dataLayer.
+   */
+  recordConsentEvent(
+    consentAction: ConsentUpdate,
+    consent: Consent,
+    pushToLayer = true
+  ): void {
+    const payload = {
+      event: consentAction === ConsentUpdate.DEFAULT ? 'consent_default' : 'consent_update',
+      consent_action: consentAction,
+      ...consent,
+    };
+    if (pushToLayer) {
+      this.pushToDataLayer(payload);
+    }
+    this.events.unshift(this.formatEcommerceEventAsString(payload as unknown as EcommerceEvent));
   }
 
   /**

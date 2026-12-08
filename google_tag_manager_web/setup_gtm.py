@@ -5,29 +5,39 @@ for https://nielsoverwijn.dev and https://sgtm.nielsoverwijn.dev.
 
 Usage:
   1. Generate ready-to-import container JSON files:
-     python3 setup_gtm.py --export-only
+     python3 setup_gtm.py
 
-  2. Provision directly to GTM Workspace via Tag Manager API v2:
-     python3 setup_gtm.py --apply --access-token "$(gcloud auth application-default print-access-token)"
+  2. Read-only audit of live GTM containers & workspaces via Tag Manager API v2:
+     python3 setup_gtm.py --check
+
+  3. Provision directly to active Default Workspaces via Tag Manager API v2:
+     python3 setup_gtm.py --apply [--publish] [--unpause-sgtm-ads]
+
+  First-time OAuth / ADC setup (run once in terminal):
+     gcloud auth login
+     gcloud services enable tagmanager.googleapis.com --project=nielsoverwijn-sgtm
+     gcloud auth application-default login \\
+       --scopes="https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/tagmanager.edit.containers,https://www.googleapis.com/auth/tagmanager.publish" \\
+       --quota-project="nielsoverwijn-sgtm"
 """
 
 import argparse
 import datetime
 import json
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.request
 
 ACCOUNT_ID = "6372651746"
+QUOTA_PROJECT = "nielsoverwijn-sgtm"
 
 WEB_CONTAINER_ID = "261906578"
 WEB_PUBLIC_ID = "GTM-KDFCRJM5"
-WEB_WORKSPACE_ID = "7"
 
 SERVER_CONTAINER_ID = "261904107"
 SERVER_PUBLIC_ID = "GTM-WBDK738X"
-SERVER_WORKSPACE_ID = "6"
 
 # Measurement & Conversion Identifiers
 GA4_WEB_MEASUREMENT_ID = "G-L2SXXWZ06F"
@@ -498,7 +508,7 @@ def build_web_container_export() -> dict:
     }
 
 
-def build_server_container_export() -> dict:
+def build_server_container_export(unpause_sgtm_ads: bool = False) -> dict:
     now_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     acc = ACCOUNT_ID
     cid = SERVER_CONTAINER_ID
@@ -651,7 +661,7 @@ def build_server_container_export() -> dict:
             "tagId": "111",
             "name": "Google Ads - Conversion - Add to Cart (sGTM)",
             "type": "sgtmadsct",
-            "paused": True,
+            "paused": not unpause_sgtm_ads,
             "parameter": [
                 param("conversionId", "{{Const - Google Ads Conversion ID}}", "TEMPLATE"),
                 param("conversionLabel", "{{Const - Google Ads Label - Add to Cart}}", "TEMPLATE"),
@@ -676,7 +686,7 @@ def build_server_container_export() -> dict:
             "tagId": "112",
             "name": "Google Ads - Conversion - Begin Checkout (sGTM)",
             "type": "sgtmadsct",
-            "paused": True,
+            "paused": not unpause_sgtm_ads,
             "parameter": [
                 param("conversionId", "{{Const - Google Ads Conversion ID}}", "TEMPLATE"),
                 param("conversionLabel", "{{Const - Google Ads Label - Begin Checkout}}", "TEMPLATE"),
@@ -701,7 +711,7 @@ def build_server_container_export() -> dict:
             "tagId": "113",
             "name": "Google Ads - Conversion - Submit Lead Form (sGTM)",
             "type": "sgtmadsct",
-            "paused": True,
+            "paused": not unpause_sgtm_ads,
             "parameter": [
                 param("conversionId", "{{Const - Google Ads Conversion ID}}", "TEMPLATE"),
                 param("conversionLabel", "{{Const - Google Ads Label - Submit Lead Form}}", "TEMPLATE"),
@@ -789,7 +799,7 @@ def gtm_request(method: str, path: str, token: str, body: dict = None) -> dict:
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
-            "X-Goog-User-Project": "nielsoverwijn-sgtm",
+            "X-Goog-User-Project": QUOTA_PROJECT,
         },
     )
     try:
@@ -799,6 +809,97 @@ def gtm_request(method: str, path: str, token: str, body: dict = None) -> dict:
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {e.code} on {method} {url}: {err_body}") from e
+
+
+def resolve_access_token(explicit_token: str) -> str:
+    token = explicit_token or os.environ.get("GTM_ACCESS_TOKEN", "").strip()
+    if token:
+        return token
+    try:
+        proc = subprocess.run(
+            ["gcloud", "auth", "application-default", "print-access-token"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except FileNotFoundError:
+        pass
+    print(
+        "ERROR: No Tag Manager API access token found.\n"
+        "Run these commands once to authenticate ADC with Tag Manager scopes:\n\n"
+        "  gcloud auth login\n"
+        f"  gcloud services enable tagmanager.googleapis.com --project={QUOTA_PROJECT}\n"
+        "  gcloud auth application-default login \\\n"
+        '    --scopes="https://www.googleapis.com/auth/cloud-platform,'
+        "https://www.googleapis.com/auth/tagmanager.edit.containers,"
+        'https://www.googleapis.com/auth/tagmanager.publish" \\\n'
+        f'    --quota-project="{QUOTA_PROJECT}"\n',
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
+def resolve_workspace_id(account_id: str, container_id: str, token: str, preferred_id: str = "") -> str:
+    workspaces = gtm_request(
+        "GET", f"accounts/{account_id}/containers/{container_id}/workspaces", token
+    ).get("workspace", [])
+    if not workspaces:
+        raise RuntimeError(f"No active workspaces found for accounts/{account_id}/containers/{container_id}")
+    if preferred_id:
+        for ws in workspaces:
+            if ws.get("workspaceId") == preferred_id:
+                return preferred_id
+        available = ", ".join(f"{w.get('workspaceId')} ({w.get('name')})" for w in workspaces)
+        raise RuntimeError(f"Workspace ID {preferred_id} not found. Available: {available}")
+    for ws in workspaces:
+        if ws.get("name") == "Default Workspace":
+            return ws["workspaceId"]
+    return workspaces[0]["workspaceId"]
+
+
+def audit_container(container_export: dict, token: str, preferred_ws_id: str = "") -> None:
+    cv = container_export["containerVersion"]
+    acc = cv["accountId"]
+    cid = cv["containerId"]
+    pub_id = cv["container"]["publicId"]
+    ws_id = resolve_workspace_id(acc, cid, token, preferred_ws_id)
+    live = gtm_request("GET", f"accounts/{acc}/containers/{cid}/versions:live", token)
+    ws_status = gtm_request("GET", f"accounts/{acc}/containers/{cid}/workspaces/{ws_id}/status", token)
+
+    live_tags = {t["name"]: bool(t.get("paused", False)) for t in live.get("tag", [])}
+    expected_tags = {t["name"]: bool(t.get("paused", False)) for t in cv.get("tag", [])}
+    missing = [name for name in expected_tags if name not in live_tags]
+    pause_diff = [
+        f"{name} (live paused={live_tags[name]} vs expected={expected_tags[name]})"
+        for name in expected_tags
+        if name in live_tags and live_tags[name] != expected_tags[name]
+    ]
+    print(f"\n=== Audit {cv['container']['name']} ({pub_id}) ===")
+    print(f"  Live Version:     v{live.get('containerVersionId')} ({live.get('name') or 'unnamed'})")
+    print(f"  Active Workspace: {ws_id} (pending changes: {len(ws_status.get('workspaceChange', []))})")
+    print(f"  Expected Tags:    {len(expected_tags)} | Live Tags: {len(live_tags)}")
+    print(f"  Missing Tags:     {missing or 'None'}")
+    print(f"  Pause Mismatches: {pause_diff or 'None'}")
+
+
+def publish_workspace(account_id: str, container_id: str, workspace_id: str, token: str, version_name: str) -> None:
+    ws_path = f"accounts/{account_id}/containers/{container_id}/workspaces/{workspace_id}"
+    created = gtm_request(
+        "POST",
+        f"{ws_path}:create_version",
+        token,
+        {"name": version_name, "notes": "Provisioned via setup_gtm.py (Tag Manager API v2)"},
+    )
+    if created.get("compilerError"):
+        raise RuntimeError(f"GTM compiler error while creating version: {json.dumps(created)}")
+    ver = created.get("containerVersion", {})
+    ver_path = ver.get("path")
+    if not ver_path:
+        raise RuntimeError(f"Unexpected create_version response: {json.dumps(created)}")
+    gtm_request("POST", f"{ver_path}:publish", token)
+    print(f"  [*] Published version v{ver.get('containerVersionId')} ({version_name})")
 
 
 def sync_workspace(container_export: dict, workspace_id: str, token: str):
@@ -900,12 +1001,17 @@ def sync_workspace(container_export: dict, workspace_id: str, token: str):
 def main():
     parser = argparse.ArgumentParser(description="Export and/or provision GTM Web & Server containers.")
     parser.add_argument("--export-dir", default="/usr/local/google/home/nielsoverwijn/code/github/gtm-boilerplate/google_tag_manager_web/src")
-    parser.add_argument("--apply", action="store_true", help="Provision directly via Tag Manager API v2")
-    parser.add_argument("--access-token", default="", help="OAuth2 Bearer token with tagmanager.edit.containers scope")
+    parser.add_argument("--check", action="store_true", help="Read-only audit of live GTM versions & workspaces via Tag Manager API v2")
+    parser.add_argument("--apply", action="store_true", help="Provision directly into active Default Workspaces via Tag Manager API v2")
+    parser.add_argument("--publish", action="store_true", help="Create a version and publish after --apply")
+    parser.add_argument("--unpause-sgtm-ads", action="store_true", help="Set Add to Cart, Begin Checkout, and Submit Lead Form sGTM Ads tags as active instead of paused")
+    parser.add_argument("--web-workspace-id", default="", help="Override Web container workspace ID (default: auto-discover Default Workspace)")
+    parser.add_argument("--server-workspace-id", default="", help="Override Server container workspace ID (default: auto-discover Default Workspace)")
+    parser.add_argument("--access-token", default="", help="OAuth2 Bearer token (default: GTM_ACCESS_TOKEN env var or gcloud ADC)")
     args = parser.parse_args()
 
     web_export = build_web_container_export()
-    server_export = build_server_container_export()
+    server_export = build_server_container_export(unpause_sgtm_ads=args.unpause_sgtm_ads)
 
     os.makedirs(args.export_dir, exist_ok=True)
     web_path = os.path.join(args.export_dir, "nielsoverwijn-web-GTM-KDFCRJM5.json")
@@ -919,14 +1025,25 @@ def main():
     print(f"Exported Web Container JSON    -> {web_path}")
     print(f"Exported Server Container JSON -> {server_path}")
 
+    if args.check:
+        token = resolve_access_token(args.access_token)
+        audit_container(web_export, token, args.web_workspace_id)
+        audit_container(server_export, token, args.server_workspace_id)
+        return
+
     if args.apply:
-        token = args.access_token or os.environ.get("GTM_ACCESS_TOKEN", "")
-        if not token:
-            print("ERROR: --apply requires --access-token or GTM_ACCESS_TOKEN env var.", file=sys.stderr)
-            sys.exit(1)
-        sync_workspace(web_export, WEB_WORKSPACE_ID, token)
-        sync_workspace(server_export, SERVER_WORKSPACE_ID, token)
-        print("\nAll GTM workspaces synced! You can now preview and publish in Tag Manager.")
+        token = resolve_access_token(args.access_token)
+        web_ws_id = resolve_workspace_id(ACCOUNT_ID, WEB_CONTAINER_ID, token, args.web_workspace_id)
+        server_ws_id = resolve_workspace_id(ACCOUNT_ID, SERVER_CONTAINER_ID, token, args.server_workspace_id)
+        sync_workspace(web_export, web_ws_id, token)
+        sync_workspace(server_export, server_ws_id, token)
+        if args.publish:
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            publish_workspace(ACCOUNT_ID, WEB_CONTAINER_ID, web_ws_id, token, f"setup_gtm.py sync {stamp}")
+            publish_workspace(ACCOUNT_ID, SERVER_CONTAINER_ID, server_ws_id, token, f"setup_gtm.py sync {stamp}")
+            print("\nAll GTM workspaces synced and published!")
+        else:
+            print("\nAll GTM workspaces synced! You can now preview and publish in Tag Manager (or re-run with --publish).")
 
 
 if __name__ == "__main__":

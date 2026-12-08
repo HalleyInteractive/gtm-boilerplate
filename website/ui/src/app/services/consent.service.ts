@@ -21,6 +21,7 @@ import { Injectable, DOCUMENT, inject } from '@angular/core';
 import { CookieService } from 'ngx-cookie-service';
 import { BehaviorSubject } from 'rxjs';
 import { Consent, ConsentStatus, ConsentUpdate } from '../models/consent';
+import { EcommerceEventsService } from './ecommerce-events.service';
 
 export type GtagFn = (...args: unknown[]) => void;
 
@@ -33,6 +34,7 @@ export type GtagFn = (...args: unknown[]) => void;
 export class ConsentService {
   private cookieService = inject(CookieService);
   private document = inject<Document>(DOCUMENT);
+  private ecommerceEventsService = inject(EcommerceEventsService);
   private injectedGtag = inject<GtagFn>('gtag' as never, { optional: true });
 
   // Set the default consent to denied
@@ -65,6 +67,11 @@ export class ConsentService {
       this.gtag = this.injectedGtag;
     }
     this.getConsentFromCookie();
+    this.ecommerceEventsService.recordConsentEvent(
+      this.hasConsentCookie ? ConsentUpdate.UPDATE : ConsentUpdate.DEFAULT,
+      this.currentConsent,
+      false,
+    );
     this.isInitialized.next(true);
   }
 
@@ -82,6 +89,11 @@ export class ConsentService {
   setCurrentConsent(consent: Consent): void {
     this.currentConsent = consent;
     this.updateGtagConsent(ConsentUpdate.UPDATE);
+    this.ecommerceEventsService.recordConsentEvent(
+      ConsentUpdate.UPDATE,
+      this.currentConsent,
+      true,
+    );
     this.setConsentCookie();
   }
 
