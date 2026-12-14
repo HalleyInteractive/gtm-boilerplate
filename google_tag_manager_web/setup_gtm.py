@@ -15,10 +15,11 @@ Usage:
 
   First-time OAuth / ADC setup (run once in terminal):
      gcloud auth login
+     gcloud config set project nielsoverwijn-sgtm
+     gcloud config set billing/quota_project nielsoverwijn-sgtm
      gcloud services enable tagmanager.googleapis.com --project=nielsoverwijn-sgtm
      gcloud auth application-default login \\
-       --scopes="https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/tagmanager.edit.containers,https://www.googleapis.com/auth/tagmanager.publish" \\
-       --quota-project="nielsoverwijn-sgtm"
+       --scopes="https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/tagmanager.edit.containers,https://www.googleapis.com/auth/tagmanager.publish"
 """
 
 import argparse
@@ -830,12 +831,13 @@ def resolve_access_token(explicit_token: str) -> str:
         "ERROR: No Tag Manager API access token found.\n"
         "Run these commands once to authenticate ADC with Tag Manager scopes:\n\n"
         "  gcloud auth login\n"
+        f"  gcloud config set project {QUOTA_PROJECT}\n"
+        f"  gcloud config set billing/quota_project {QUOTA_PROJECT}\n"
         f"  gcloud services enable tagmanager.googleapis.com --project={QUOTA_PROJECT}\n"
         "  gcloud auth application-default login \\\n"
         '    --scopes="https://www.googleapis.com/auth/cloud-platform,'
         "https://www.googleapis.com/auth/tagmanager.edit.containers,"
-        'https://www.googleapis.com/auth/tagmanager.publish" \\\n'
-        f'    --quota-project="{QUOTA_PROJECT}"\n',
+        'https://www.googleapis.com/auth/tagmanager.publish"\n',
         file=sys.stderr,
     )
     sys.exit(1)
